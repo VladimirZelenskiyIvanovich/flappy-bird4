@@ -1,0 +1,256 @@
+import pygame
+import random
+import sys
+import pyaudio
+import numpy as np
+import threading
+
+pygame.init()
+
+# ---------- НАЛАШТУВАННЯ ----------
+WIDTH, HEIGHT = 400, 600
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Flappy Bird")
+
+clock = pygame.time.Clock()
+font = pygame.font.SysFont("Arial", 32)
+big_font = pygame.font.SysFont("Arial", 48)
+
+WHITE = (255, 255, 255)
+GREEN = (0, 200, 0)
+RED = (200, 0, 0)
+YELLOW = (255, 255, 0)
+
+# ---------- ПТАШКА ----------
+bird = pygame.Rect(100, 250, 30, 30)
+gravity = 0.5
+velocity = 0
+
+# ---------- ТРУБИ ----------
+pipes = []
+pipe_width = 60
+gap = 150
+pipe_timer = 0
+pipe_speed = 5
+
+# ---------- ХМАРИ ----------
+clouds = []
+for i in range(5):
+    clouds.append([random.randint(0, WIDTH), random.randint(50, 300), random.randint(20, 40)])
+
+# ---------- ДЕНЬ/НІЧ ----------
+day_value = 135
+day_direction = 1
+
+score = 0
+menu_selected = 0
+gameover_selected = 0
+victory_score = 20  # перемога після 20 поінтів
+
+# ---------- ГОЛОСОВЕ КЕРУВАННЯ ----------
+CHUNK = 1024
+RATE = 44100
+THRESHOLD = 800
+p = pyaudio.PyAudio()
+stream = p.open(format=pyaudio.paInt16,
+                channels=1,
+                rate=RATE,
+                input=True,
+                frames_per_buffer=CHUNK)
+voice_jump = False
+
+def listen_voice():
+    global voice_jump
+    while True:
+        data = np.frombuffer(stream.read(CHUNK, exception_on_overflow=False), dtype=np.int16)
+        volume = np.linalg.norm(data)
+        voice_jump = volume > THRESHOLD
+
+voice_thread = threading.Thread(target=listen_voice)
+voice_thread.daemon = True
+voice_thread.start()
+
+# ---------- ФУНКЦІЇ ----------
+def create_pipe():
+    height = random.randint(120, 400)
+    return {
+        "top": pygame.Rect(WIDTH, 0, pipe_width, height),
+        "bottom": pygame.Rect(WIDTH, height + gap, pipe_width, HEIGHT),
+        "scored": False
+    }
+
+def reset_game():
+    global pipes, velocity, score, pipe_timer
+    pipes = []
+    velocity = 0
+    score = 0
+    pipe_timer = 0
+    bird.y = 250
+
+def draw_text(text, x, y, color=WHITE, big=False):
+    f = big_font if big else font
+    img = f.render(text, True, color)
+    screen.blit(img, (x, y))
+
+def update_sky():
+    global day_value, day_direction
+    day_value += day_direction * 0.2
+    if day_value > 200 or day_value < 40:
+        day_direction *= -1
+    return (day_value, day_value + 40, 255)
+
+def draw_clouds():
+    for cloud in clouds:
+        cloud[0] -= 1
+        if cloud[0] < -50:
+            cloud[0] = WIDTH
+        pygame.draw.ellipse(screen, WHITE, (cloud[0], cloud[1], cloud[2]*2, cloud[2]))
+
+# ---------- ІНДИКАТОР ГОЛОСУ З ПАЛИЧКОЮ ----------
+def draw_voice_indicator():
+    max_width = 200
+    threshold_bar = int(THRESHOLD / 20)  # позиція палички
+    data = np.frombuffer(stream.read(CHUNK, exception_on_overflow=False), dtype=np.int16)
+    volume = np.linalg.norm(data)
+    width = min(int(volume / 20), max_width)
+
+    # Малюємо зелений бар
+    pygame.draw.rect(screen, (0, 255, 0), (WIDTH - max_width - 10, 10, width, 20))
+    # Малюємо рамку індикатора
+    pygame.draw.rect(screen, WHITE, (WIDTH - max_width - 10, 10, max_width, 20), 2)
+    # Малюємо вертикальну паличку порогу
+    pygame.draw.line(screen, RED,
+                     (WIDTH - max_width - 10 + threshold_bar, 10),
+                     (WIDTH - max_width - 10 + threshold_bar, 30), 2)
+
+# ---------- МЕНЮ ----------
+def main_menu():
+    global menu_selected
+    while True:
+        screen.fill((100, 150, 255))
+        draw_text("FLAPPY BIRD", 60, 120, big=True)
+
+        for i, option in enumerate(["Грати", "Голос: ON"]):
+            color = RED if i == menu_selected else WHITE
+            draw_text(option, 140, 260 + i * 60, color)
+
+        pygame.display.update()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_UP:
+                    menu_selected = (menu_selected - 1) % 2
+                if event.key == pygame.K_DOWN:
+                    menu_selected = (menu_selected + 1) % 2
+                if event.key == pygame.K_RETURN and menu_selected == 0:
+                    return
+        clock.tick(60)
+
+# ---------- МЕНЮ ПРОГРАШУ ----------
+def game_over_menu():
+    global gameover_selected
+    while True:
+        screen.fill((80, 120, 200))
+        draw_text("GAME OVER", 70, 150, RED, True)
+        draw_text(f"Score: {score}", 140, 220)
+
+        for i, option in enumerate(["Рестарт", "Меню"]):
+            color = RED if i == gameover_selected else WHITE
+            draw_text(option, 140, 300 + i * 60, color)
+
+        pygame.display.update()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_UP:
+                    gameover_selected = (gameover_selected - 1) % 2
+                if event.key == pygame.K_DOWN:
+                    gameover_selected = (gameover_selected + 1) % 2
+                if event.key == pygame.K_RETURN:
+                    return "restart" if gameover_selected == 0 else "menu"
+        clock.tick(60)
+
+# ---------- ГРА ----------
+def game():
+    global velocity, pipe_timer, score, voice_jump
+
+    reset_game()
+    victory_played = False
+
+    while True:
+        sky_color = update_sky()
+        screen.fill(sky_color)
+        draw_clouds()
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+
+        # ------------------ ГОЛОСОВИЙ ПІДЙОМ ------------------
+        if voice_jump:
+            velocity = -8
+
+        velocity += gravity
+        bird.y += velocity
+
+        pipe_timer += 1
+        if pipe_timer > 90:
+            pipes.append(create_pipe())
+            pipe_timer = 0
+
+        # Рух труб
+        for pipe in pipes:
+            pipe["top"].x -= pipe_speed
+            pipe["bottom"].x -= pipe_speed
+        pipes[:] = [p for p in pipes if p["top"].x > -pipe_width]
+
+        # Перевірка зіткнення
+        for pipe in pipes:
+            if bird.colliderect(pipe["top"]) or bird.colliderect(pipe["bottom"]):
+                return
+        if bird.y < 0 or bird.y > HEIGHT:
+            return
+
+        # Додаємо поінт
+        for pipe in pipes:
+            if not pipe["scored"] and pipe["top"].right < bird.left:
+                score += 1
+                pipe["scored"] = True
+
+        # Перевірка перемоги
+        if score >= victory_score and not victory_played:
+            victory_played = True
+
+        # Малювання гравця
+        pygame.draw.rect(screen, YELLOW, bird)
+        # Малювання труб
+        for pipe in pipes:
+            pygame.draw.rect(screen, GREEN, pipe["top"])
+            pygame.draw.rect(screen, GREEN, pipe["bottom"])
+
+        # Малювання рахунку та індикатора
+        draw_text(f"Score: {score}", 10, 10)
+        draw_voice_indicator()
+
+        if score >= victory_score:
+            draw_text("ПЕРЕМОГА!", 100, 250, YELLOW, big=True)
+
+        pygame.display.update()
+        clock.tick(60)
+
+# ---------- ГОЛОВНИЙ ЦИКЛ ----------
+while True:
+    main_menu()
+    game()
+    result = game_over_menu()
+    if result == "menu":
+        continue
+    elif result == "restart":
+        game()
